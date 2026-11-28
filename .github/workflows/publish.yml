@@ -1,0 +1,158 @@
+# The phase-10 publishing pipeline for urmanac/chudmax-web (T-0037 phase 10).
+#
+#   validate — the chart lints/templates/kubeconforms AND the web image builds
+#              for both architectures (the arm64 leg under qemu binfmt — the
+#              pip-install image cannot cross-compile; the umbrella-kind
+#              web-image job's pattern verbatim). No push, no auth.
+#
+#   publish  — ONLY on a v<semver> tag push or an explicit workflow_dispatch:
+#              the tag version is asserted equal to Chart.yaml's version, the
+#              image is built at the pin and pushed as the manifest list
+#              ghcr.io/urmanac/chudmax/web:<version> (the chart values' pinned
+#              reference — package "chudmax/web"), the chart is packaged and
+#              pushed to the FLAT prefix oci://ghcr.io/urmanac (helm push
+#              appends the chart NAME → ghcr.io/urmanac/chudmax-web:<version>,
+#              package "chudmax-web"), then cosign signs both keylessly under
+#              the runner's OIDC identity and immediately verifies with the
+#              identity pinned to this repo+workflow. Per-job permissions are
+#              the only elevation (contents: read, packages: write,
+#              id-token: write) — the org's default GITHUB_TOKEN read setting
+#              is preserved.
+#
+# The image label (web-image/Dockerfile) and the chart annotation (Chart.yaml)
+# carry org.opencontainers.image.source so GHCR links both packages to this repo.
+#
+# Publish tags are immutable by convention: re-publishing a version with
+# different bytes would silently drift every digest pin and cosign signature —
+# a re-publish is a NEW version or an explicit dispatch.
+
+name: publish
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+env:
+  STRATA_REPO: https://github.com/kingdonb/Strata
+  STRATA_PIN: de34ebaa521d8f628b4bb1884e5c34101730299a # tag v0.2.21-mbp.rtx.1 (web-image/README.md)
+  IMAGE: ghcr.io/urmanac/chudmax/web
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+      - name: chart lint
+        run: helm lint .
+      - name: chart template
+        run: helm template rel . > /tmp/rendered.yaml
+      - name: kubeconform the rendered chart
+        run: |
+          curl -fsSL -o /tmp/kubeconform.tgz \
+            https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
+          tar -xf /tmp/kubeconform.tgz -C /tmp kubeconform
+          /tmp/kubeconform -strict -summary /tmp/rendered.yaml
+      - uses: docker/setup-qemu-action@v3
+      - name: install podman
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq podman
+      - name: check out Strata at the pin (a moving main never changes the image silently)
+        run: |
+          git init -q "$RUNNER_TEMP/strata"
+          git -C "$RUNNER_TEMP/strata" fetch -q --depth 1 "$STRATA_REPO" "$STRATA_PIN"
+          git -C "$RUNNER_TEMP/strata" checkout -q FETCH_HEAD
+          git -C "$RUNNER_TEMP/strata" rev-parse HEAD
+      - name: build the manifest list (amd64 + arm64, no push)
+        run: >
+          podman build --platform linux/amd64,linux/arm64
+          --manifest web-ci:0.1.0
+          -f web-image/Dockerfile "$RUNNER_TEMP/strata"
+      - name: verify both architectures are in the list
+        run: |
+          podman manifest inspect web-ci:0.1.0 | grep -c '"architecture": "arm64"'
+          podman manifest inspect web-ci:0.1.0 | grep -c '"architecture": "amd64"'
+      - name: LAN-address hygiene (no RFC1918-shaped address in any public artifact)
+        run: |
+          ! grep -RInE '\b(10|172|192)\.[0-9]+\.[0-9]+\.[0-9]+\b' \
+            Chart.yaml values.yaml templates README.md web-image .github/workflows/publish.yml
+
+  publish:
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch'
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+      - name: resolve the version (tag-derived, or Chart.yaml on dispatch)
+        run: |
+          CHART_VER=$(awk '/^version:/ {print $2}' Chart.yaml | tr -d '"')
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            VER="${GITHUB_REF_NAME#v}"
+            [ "$VER" = "$CHART_VER" ] || { echo "tag $GITHUB_REF_NAME != Chart.yaml version $CHART_VER"; exit 1; }
+          else
+            VER="$CHART_VER"
+          fi
+          echo "VER=$VER" | tee -a "$GITHUB_ENV"
+      - uses: docker/setup-qemu-action@v3
+      - name: install podman
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq podman
+      - name: log in to ghcr.io (podman for the image, helm for the chart)
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+          echo "$TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: build and push the web image (the manifest list at the pin)
+        run: |
+          git init -q "$RUNNER_TEMP/strata"
+          git -C "$RUNNER_TEMP/strata" fetch -q --depth 1 "$STRATA_REPO" "$STRATA_PIN"
+          git -C "$RUNNER_TEMP/strata" checkout -q FETCH_HEAD
+          podman build --platform linux/amd64,linux/arm64 \
+            --manifest "$IMAGE:${VER}" -f web-image/Dockerfile "$RUNNER_TEMP/strata"
+          podman manifest push --all "$IMAGE:${VER}" "$IMAGE:${VER}" | tee /tmp/push.log
+      - name: package and push the chart
+        run: |
+          helm package . | tee /tmp/pkg.log
+          helm push "chudmax-web-${VER}.tgz" oci://ghcr.io/urmanac 2>&1 | tee /tmp/chart-push.log
+          DIGEST=$(grep -oE 'sha256:[a-f0-9]+' /tmp/chart-push.log | tail -1)
+          [ -n "$DIGEST" ] && echo "CHART_DIGEST=$DIGEST" | tee -a "$GITHUB_ENV" \
+            || { echo 'helm push printed no digest'; exit 1; }
+      - uses: sigstore/cosign-installer@v3
+      - name: cosign keyless sign (the workflow's OIDC identity)
+        run: |
+          cosign sign --yes "${IMAGE}:${VER}"
+          cosign sign --yes "ghcr.io/urmanac/chudmax-web@${CHART_DIGEST}"
+      - name: cosign verify receipt (identity pinned to this repo+workflow)
+        run: |
+          {
+            cosign verify \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-identity-regexp \
+                '^https://github.com/urmanac/chudmax-web/\.github/workflows/publish\.yml@refs/(tags/v|heads/main)' \
+              "${IMAGE}:${VER}"
+            echo
+            cosign verify \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-identity-regexp \
+                '^https://github.com/urmanac/chudmax-web/\.github/workflows/publish\.yml@refs/(tags/v|heads/main)' \
+              "ghcr.io/urmanac/chudmax-web@${CHART_DIGEST}"
+          } | tee "${GITHUB_STEP_SUMMARY}"
