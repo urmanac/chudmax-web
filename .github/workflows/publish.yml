@@ -129,7 +129,10 @@ jobs:
           git -C "$RUNNER_TEMP/strata" checkout -q FETCH_HEAD
           podman build --platform linux/amd64,linux/arm64 \
             --manifest "$IMAGE:${VER}" -f web-image/Dockerfile "$RUNNER_TEMP/strata"
-          podman manifest push --all "$IMAGE:${VER}" "$IMAGE:${VER}" | tee /tmp/push.log
+          podman manifest push --all --digestfile /tmp/img.digest "$IMAGE:${VER}" "$IMAGE:${VER}" | tee /tmp/push.log
+          IMG_DIGEST=$(cat /tmp/img.digest)
+          [ -n "$IMG_DIGEST" ] && echo "IMG_DIGEST=$IMG_DIGEST" | tee -a "$GITHUB_ENV" \
+            || { echo 'podman manifest push wrote no digest'; exit 1; }
       - name: package and push the chart
         run: |
           helm package . | tee /tmp/pkg.log
@@ -139,8 +142,11 @@ jobs:
             || { echo 'helm push printed no digest'; exit 1; }
       - uses: sigstore/cosign-installer@v3
       - name: cosign keyless sign (the workflow's OIDC identity)
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cosign sign --yes "${IMAGE}:${VER}"
+          echo "$TOKEN" | cosign login ghcr.io -u "${{ github.actor }}" --password-stdin
+          cosign sign --yes "${IMAGE}@${IMG_DIGEST}"
           cosign sign --yes "ghcr.io/urmanac/chudmax-web@${CHART_DIGEST}"
       - name: cosign verify receipt (identity pinned to this repo+workflow)
         run: |
@@ -149,7 +155,7 @@ jobs:
               --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               --certificate-identity-regexp \
                 '^https://github.com/urmanac/chudmax-web/\.github/workflows/publish\.yml@refs/(tags/v|heads/main)' \
-              "${IMAGE}:${VER}"
+              "${IMAGE}@${IMG_DIGEST}"
             echo
             cosign verify \
               --certificate-oidc-issuer https://token.actions.githubusercontent.com \
