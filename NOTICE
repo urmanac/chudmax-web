@@ -1,0 +1,33 @@
+chudmax-web
+Copyright 2026 The Urmanac Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+That license covers what this repository holds: the Helm chart (Chart.yaml,
+values.yaml, templates/), the image build recipe (web-image/), the CI
+workflow and the documentation.
+
+This repository holds no third-party source code. The container image its CI
+builds and publishes (ghcr.io/urmanac/chudmax/web) does: it is built from
+another project's source and redistributes it. The works below are included
+in that image, not in this repository or in the published chart.
+
+Strata (https://github.com/kingdonb/Strata, a fork of
+https://github.com/Niko1221/Strata), the terminal/ directory at the commit
+pinned in web-image/README.md, without data/experimental-speed-projection/
+  License: MIT
+  Copyright (c) 2026 Niko1221 and the Strata contributors
+
+KaTeX 0.19.0 (https://katex.org), included in Strata's terminal/ directory
+  License: MIT
+  Copyright (c) 2013-2020 Khan Academy and other contributors
+
+Outfit fonts (https://github.com/Outfitio/Outfit-Fonts), included in Strata's
+terminal/ directory
+  License: SIL Open Font License 1.1
+  Copyright 2021 The Outfit Project Authors
+
+These three are not everything in the image. Strata's terminal/ directory
+also holds code taken from other projects and files derived from models, some
+under licenses other than MIT. THIRD_PARTY_NOTICES.md has the full MIT
+notices and lists those works, the Python packages installed into the image
+and the base image, as far as they are known.

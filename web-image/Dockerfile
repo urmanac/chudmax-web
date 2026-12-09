@@ -13,13 +13,36 @@
 # builds amd64 only and records that honestly.
 #
 # Build (from a Strata checkout at the pin):
-#   podman build -t ghcr.io/urmanac/chudmax/web:0.1.0 -f web-image/Dockerfile <strata-checkout>
+#   podman build -t ghcr.io/urmanac/chudmax/web:0.1.1 -f web-image/Dockerfile <strata-checkout>
+
+# Stage 1 holds Strata's terminal/ long enough to drop what the image must not
+# carry. A file deleted by a RUN after a COPY stays in the COPY layer, so the
+# deletion happens here and the final stage copies the result.
+#   - data/experimental-speed-projection/: a control vector made from a model's
+#     activations. Strata's README beside it says the model's license (Qwen
+#     Community License 1.0) applies to it, not MIT. The mock engine does not
+#     load it (only Strata's installer references the path, as an opt-in), so
+#     the image leaves it out instead of redistributing it.
+FROM python:3.12-slim AS source
+COPY terminal/ /src/terminal/
+RUN rm -rf /src/terminal/data/experimental-speed-projection
+
 FROM python:3.12-slim
 
 # GHCR links the published image to this repo via this label.
 LABEL org.opencontainers.image.source=https://github.com/urmanac/chudmax-web
+# The label names the license of the image's principal content, Strata (MIT).
+# It is not the whole picture: Strata's tree holds works under other licenses
+# (fonts, a draft-model notice, files derived from models), and the Python
+# packages and the base image carry their own. This repo's
+# THIRD_PARTY_NOTICES.md lists what is known. Nothing from this repo is copied
+# into the image, so its Apache-2.0 license is not named here.
+LABEL org.opencontainers.image.licenses="MIT"
 
-COPY terminal/ /app/terminal/
+# Strata's MIT notice travels with its code: the license sits at the root of
+# the Strata checkout, outside terminal/, so it is copied on its own.
+COPY LICENSE /app/LICENSE
+COPY --from=source /src/terminal/ /app/terminal/
 WORKDIR /app/terminal
 
 RUN pip install --no-cache-dir -r requirements.txt

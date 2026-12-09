@@ -12,3 +12,8 @@ appVersion: "0.1.1"
 # GHCR links the published chart package to this repo via this annotation.
 annotations:
   org.opencontainers.image.source: https://github.com/urmanac/chudmax-web
+  # The chart's own license (LICENSE). The web image it deploys is built from
+  # Strata (MIT) and holds other works too: see NOTICE and
+  # THIRD_PARTY_NOTICES.md.
+  org.opencontainers.image.licenses: Apache-2.0
+  artifacthub.io/license: Apache-2.0

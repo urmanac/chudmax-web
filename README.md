@@ -21,7 +21,7 @@ the same image, nothing thrown away.
 
 | Value | Default | Meaning |
 |---|---|---|
-| `image` | `ghcr.io/urmanac/chudmax/web:0.1.0` | Published by this repo's CI on a `v<semver>` tag (multi-arch, cosign-signed) — until then build/load it yourself (`web-image/README.md`; `pullPolicy: IfNotPresent` uses the loaded image). |
+| `image` | `ghcr.io/urmanac/chudmax/web:0.1.1` | Published by this repo's CI on a `v<semver>` tag (multi-arch, cosign-signed) — until then build/load it yourself (`web-image/README.md`; `pullPolicy: IfNotPresent` uses the loaded image). |
 | `engineMode` | `mock` | `--engine mock` (the in-process scripted engine). The real-engine attach is the phase-15 route decision — a knob, not wiring. |
 | `port` | `8080` | The serving port. |
 | `allowedHosts` | `auto` | Strata's DNS-rebinding guard: `"auto"` renders this release's Service DNS names + `localhost,127.0.0.1`; a list is used verbatim; `"*"` disables the check (available, discouraged). |
@@ -55,3 +55,22 @@ curl sends the Service DNS name as Host) doubles as the guard's proof.
 
 Then `GET /mcp` reports the tickets server's tools — the canary's tool-count
 check.
+
+## License
+
+The chart, the image build recipe and everything else in this repo are licensed
+under the [Apache License 2.0](LICENSE) — Copyright 2026 The Urmanac Authors
+([NOTICE](NOTICE)).
+
+The web image is built from Strata, which is MIT-licensed, and redistributes
+it together with the works Strata's tree holds (KaTeX, the Outfit fonts, code
+taken from other projects, files derived from models) and the Python packages
+it installs. Not all of that is MIT. What is known about it is in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which is an inventory, not a
+guarantee of completeness.
+
+From version 0.1.1 on, the image carries Strata's license at `/app/LICENSE`
+and the `org.opencontainers.image.licenses` label, and leaves out one
+directory of Strata's tree (a model-derived control vector under the model's
+own license). The 0.1.0 image was built before these changes: it has neither
+the license file nor the label, and it includes that directory.
