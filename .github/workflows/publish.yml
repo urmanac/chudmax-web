@@ -82,7 +82,7 @@ jobs:
         run: |
           cp -a "$RUNNER_TEMP/strata" "$RUNNER_TEMP/strata-test"
           git -C "$RUNNER_TEMP/strata-test" apply "$GITHUB_WORKSPACE/web-image/patches/0001-mcp-retry.patch"
-          pip install pytest
+          pip install pytest -r "$RUNNER_TEMP/strata-test/terminal/requirements.txt"
           PYTHONPATH="$RUNNER_TEMP/strata-test/terminal" \
             python -m pytest "$GITHUB_WORKSPACE/web-image/tests/test_mcp_retry.py" -v
       - name: copy the patches into the build context (the Dockerfile applies them, see web-image/patches/README.md)
