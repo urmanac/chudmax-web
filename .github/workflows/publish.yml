@@ -1,9 +1,13 @@
 # The phase-10 publishing pipeline for urmanac/chudmax-web (T-0037 phase 10).
 #
-#   validate — the chart lints/templates/kubeconforms AND the web image builds
-#              for both architectures (the arm64 leg under qemu binfmt — the
-#              pip-install image cannot cross-compile; the umbrella-kind
-#              web-image job's pattern verbatim). No push, no auth.
+#   validate — the chart lints/templates/kubeconforms, the MCP retry tests run
+#              against the patched tree (web-image/tests with web-image/patches
+#              applied to a copy of the pin), and the web image builds for both
+#              architectures (the arm64 leg under qemu binfmt — the pip-install
+#              image cannot cross-compile; the umbrella-kind web-image job's
+#              pattern verbatim). The build applies this repo's patches itself
+#              (web-image/patches/README.md) and fails when one no longer
+#              applies. No push, no auth.
 #
 #   publish  — ONLY on a v<semver> tag push or an explicit workflow_dispatch:
 #              the tag version is asserted equal to Chart.yaml's version, the
@@ -39,6 +43,8 @@ env:
   STRATA_REPO: https://github.com/kingdonb/Strata
   STRATA_PIN: de34ebaa521d8f628b4bb1884e5c34101730299a # tag v0.2.21-mbp.rtx.1 (web-image/README.md)
   IMAGE: ghcr.io/urmanac/chudmax/web
+  VALIDATE_MANIFEST: web-ci:validate # the validate job's throwaway list (never pushed): version-independent, so a
+                                     # chart bump cannot desync the build step from the step that verifies it
 
 permissions:
   contents: read
@@ -74,15 +80,24 @@ jobs:
           git -C "$RUNNER_TEMP/strata" fetch -q --depth 1 "$STRATA_REPO" "$STRATA_PIN"
           git -C "$RUNNER_TEMP/strata" checkout -q FETCH_HEAD
           git -C "$RUNNER_TEMP/strata" rev-parse HEAD
+      - name: the MCP retry tests (the patched tree, the upstream fake server, the mock engine)
+        run: |
+          cp -a "$RUNNER_TEMP/strata" "$RUNNER_TEMP/strata-test"
+          git -C "$RUNNER_TEMP/strata-test" apply "$GITHUB_WORKSPACE/web-image/patches/0001-mcp-retry.patch"
+          pip install pytest -r "$RUNNER_TEMP/strata-test/terminal/requirements.txt"
+          PYTHONPATH="$RUNNER_TEMP/strata-test/terminal" \
+            python -m pytest "$GITHUB_WORKSPACE/web-image/tests/test_mcp_retry.py" -v
+      - name: copy the patches into the build context (the Dockerfile applies them, see web-image/patches/README.md)
+        run: cp -r "$GITHUB_WORKSPACE/web-image/patches" "$RUNNER_TEMP/strata/patches"
       - name: build the manifest list (amd64 + arm64, no push)
         run: >
           podman build --platform linux/amd64,linux/arm64
-          --manifest web-ci:0.1.0
+          --manifest "$VALIDATE_MANIFEST"
           -f web-image/Dockerfile "$RUNNER_TEMP/strata"
       - name: verify both architectures are in the list
         run: |
-          podman manifest inspect web-ci:0.1.0 | grep -c '"architecture": "arm64"'
-          podman manifest inspect web-ci:0.1.0 | grep -c '"architecture": "amd64"'
+          podman manifest inspect "$VALIDATE_MANIFEST" | grep -c '"architecture": "arm64"'
+          podman manifest inspect "$VALIDATE_MANIFEST" | grep -c '"architecture": "amd64"'
       - name: LAN-address hygiene (no RFC1918-shaped address in any public artifact)
         run: |
           ! grep -RInE '\b(10|172|192)\.[0-9]+\.[0-9]+\.[0-9]+\b' \
@@ -127,6 +142,7 @@ jobs:
           git init -q "$RUNNER_TEMP/strata"
           git -C "$RUNNER_TEMP/strata" fetch -q --depth 1 "$STRATA_REPO" "$STRATA_PIN"
           git -C "$RUNNER_TEMP/strata" checkout -q FETCH_HEAD
+          cp -r "$GITHUB_WORKSPACE/web-image/patches" "$RUNNER_TEMP/strata/patches"
           podman build --platform linux/amd64,linux/arm64 \
             --manifest "$IMAGE:${VER}" -f web-image/Dockerfile "$RUNNER_TEMP/strata"
           podman manifest push --all --digestfile /tmp/img.digest "$IMAGE:${VER}" "$IMAGE:${VER}" | tee /tmp/push.log

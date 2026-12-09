@@ -1,0 +1,132 @@
+diff --git a/terminal/serve/mcp.py b/terminal/serve/mcp.py
+index 34634d4..97efede 100644
+--- a/terminal/serve/mcp.py
++++ b/terminal/serve/mcp.py
+@@ -19,7 +19,9 @@ the standard library only; no MCP SDK is needed.
+ `McpHub` owns every configured server: it starts them in the background when the server starts, offers their tools to
+ the model as OpenAI function tools named `<server>__<tool>` (two servers may both have a `search`), and routes a call
+ back to the server that has it.  A server that does not start is left out with one log line; the chat works without
+-it.  A server that stops later (a crash) is started again on its next call.
++it, and it is retried in the background with a backoff (the "mcp" block's retry_* settings), so one whose host was
++still coming up recovers its tools without a restart of this one (chudmax#38).  A server that stops later (a crash)
++is started again on its next call.
+ 
+ Tool results reach the model as text: the MCP content blocks joined, capped at `max_result_chars` (a directory tree or
+ a web page can be megabytes, far more than a context holds) with a note saying so.  A failed call - the tool's own
+@@ -55,7 +57,8 @@ from serve import lifeline
+ PROTOCOL = "2025-06-18"               # the MCP revision Strata asks for; the server's answer is used as given
+ # image_results: None = not set in the config, which means on when the loaded model has a picture reader (#2343, the owner's rule
+ # that every picture-capable model reads pictures by default); true / false in the config decide it (resolve_image_results)
+-DEFAULTS = {"timeout_s": 60.0, "max_result_chars": 20000, "max_rounds": 8, "start_timeout_s": 120.0, "image_results": None}
++DEFAULTS = {"timeout_s": 60.0, "max_result_chars": 20000, "max_rounds": 8, "start_timeout_s": 120.0, "image_results": None,
++            "retry_initial_s": 5.0, "retry_max_s": 60.0, "retry_window_s": 1800.0}
+ 
+ 
+ def resolve_image_results(settings: dict, has_picture_reader: bool) -> bool:
+@@ -484,10 +487,63 @@ class McpServer:
+         self.transport = None
+         self.lock = threading.Lock()
+         self.last_start = 0.0
++        self.retry_stop = None           # the background retry loop's stop event, while one runs
++        self.retry_thread = None
+ 
+     def start(self) -> bool:
+         with self.lock:
+-            return self._start()
++            ok = self._start()
++        if not ok:
++            self._retry_in_background()
++        return ok
++
++    def _retry_in_background(self):
++        """A failed start (or a failed restart on a call) schedules background reconnection tries with a backoff, so a
++        server that was unreachable at this server's start (its host still coming up: chudmax#38) recovers its tools
++        without a restart of this one.  One loop at a time; close() stops it; "retry_window_s": 0 turns it off."""
++        window = float(self.settings.get("retry_window_s", DEFAULTS["retry_window_s"]))
++        if window <= 0 or (self.retry_thread is not None and self.retry_thread.is_alive()):
++            return
++        stop = threading.Event()
++        self.retry_stop = stop
++        initial = max(float(self.settings.get("retry_initial_s", DEFAULTS["retry_initial_s"])), 0.05)
++        cap = max(float(self.settings.get("retry_max_s", DEFAULTS["retry_max_s"])), initial)
++
++        def loop():
++            started = time.monotonic()
++            deadline = started + window
++            delay, attempt = initial, 0
++            print(f"[strata] MCP server {self.name!r}: retrying in the background (first try in {delay:g} s, at most "
++                  f"every {cap:g} s, for {window:g} s)", flush=True)
++            while True:
++                if stop.wait(delay):
++                    return
++                with self.lock:                   # held over the check and the start, so close() cannot interleave
++                    if stop.is_set():
++                        return
++                    state, err = self.status, self.error
++                    if state != "ready" and time.monotonic() < deadline:
++                        attempt += 1
++                        print(f"[strata] MCP server {self.name!r}: still down ({err}); retrying (attempt {attempt})",
++                              flush=True)
++                        ok = self._start()
++                    else:
++                        ok = False
++                if ok:
++                    print(f"[strata] MCP server {self.name!r}: recovered on retry (attempt {attempt}, "
++                          f"{time.monotonic() - started:g} s after the first failure)", flush=True)
++                    return
++                if state == "ready":              # another path (a call's own restart) recovered it first
++                    return
++                if time.monotonic() >= deadline:
++                    print(f"[strata] MCP server {self.name!r}: gave up retrying after {window:g} s ({attempt} "
++                          f"attempt{'s' if attempt != 1 else ''}); the next start of this server tries again",
++                          flush=True)
++                    return
++                delay = min(delay * 2, cap)
++
++        self.retry_thread = threading.Thread(target=loop, daemon=True, name=f"mcp-retry-{self.name}")
++        self.retry_thread.start()
+ 
+     def _start(self) -> bool:
+         if self.transport is not None:
+@@ -540,6 +596,7 @@ class McpServer:
+                         raise McpError(f"the server is not running ({self.error or 'it stopped'})")
+                     print(f"[strata] MCP server {self.name!r} had stopped; starting it again", flush=True)
+                     if not self._start():
++                        self._retry_in_background()   # the loop keeps trying while this call fails fast (chudmax#38)
+                         raise McpError(f"the server could not be started again: {self.error}")
+                 t = self.transport
+             try:
+@@ -563,6 +620,8 @@ class McpServer:
+                 self.transport.close()
+             if self.status in ("ready", "starting"):
+                 self.status = "stopped"
++        if self.retry_stop is not None:           # a retry loop must not start the server back up after the close
++            self.retry_stop.set()
+ 
+ 
+ # ------------------------------------------------------------------------------------------------ the hub
+@@ -782,7 +841,7 @@ def servers_from(block, where: str) -> dict[str, dict]:
+ 
+ def settings_from(cfg: dict) -> dict:
+     """The run config's optional `"mcp"` block: timeout_s, max_result_chars, max_rounds, start_timeout_s, image_results,
+-    builtin_strata."""
++    builtin_strata, retry_initial_s, retry_max_s, retry_window_s."""
+     out = {}
+     for key, value in (cfg.get("mcp") or {}).items():
+         number = isinstance(value, (int, float)) and not isinstance(value, bool)
+@@ -794,6 +853,15 @@ def settings_from(cfg: dict) -> dict:
+             if not number or value <= 0:
+                 raise SystemExit(f"[strata] config mcp.{key}={value!r}: expected a number of seconds > 0")
+             out[key] = float(value)
++        elif key in ("retry_initial_s", "retry_max_s"):
++            if not number or value <= 0:
++                raise SystemExit(f"[strata] config mcp.{key}={value!r}: expected a number of seconds > 0")
++            out[key] = float(value)
++        elif key == "retry_window_s":
++            if not number or value < 0:
++                raise SystemExit(f"[strata] config mcp.retry_window_s={value!r}: expected a number of seconds >= 0 "
++                                 "(0 turns the background retry off)")
++            out[key] = float(value)
+         elif key in ("max_result_chars", "max_rounds"):
+             if not number or value != int(value) or value < 1:
+                 raise SystemExit(f"[strata] config mcp.{key}={value!r}: expected a positive integer")
