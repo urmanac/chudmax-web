@@ -6,8 +6,8 @@ description: >-
   zero GPU. The image is built from the public kingdonb/Strata at a pinned SHA;
   the chart is its Deployment, Service and guard configuration.
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.1.1
+appVersion: "0.1.1"
 
 # GHCR links the published chart package to this repo via this annotation.
 annotations:
