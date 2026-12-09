@@ -12,12 +12,14 @@
 # so the arm64 leg runs under qemu binfmt in CI; the sandbox (binfmt denied)
 # builds amd64 only and records that honestly.
 #
-# Build (from a Strata checkout at the pin):
+# Build (from a Strata checkout at the pin, with this repo's patches copied
+# into it as patches/):
+#   cp -r web-image/patches <strata-checkout>/patches
 #   podman build -t ghcr.io/urmanac/chudmax/web:0.1.1 -f web-image/Dockerfile <strata-checkout>
 
 # Stage 1 holds Strata's terminal/ long enough to drop what the image must not
 # carry. A file deleted by a RUN after a COPY stays in the COPY layer, so the
-# deletion happens here and the final stage copies the result.
+# deletion and the patches happen here and the final stage copies the result.
 #   - data/experimental-speed-projection/: a control vector made from a model's
 #     activations. Strata's README beside it says the model's license (Qwen
 #     Community License 1.0) applies to it, not MIT. The mock engine does not
@@ -25,7 +27,15 @@
 #     the image leaves it out instead of redistributing it.
 FROM python:3.12-slim AS source
 COPY terminal/ /src/terminal/
-RUN rm -rf /src/terminal/data/experimental-speed-projection
+# This repo's patches on the Strata tree (web-image/patches/README.md). CI
+# copies them into the build context as patches/; a hunk that no longer
+# applies fails the build. `patch` stays in this stage only.
+COPY patches/ /src/patches/
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends patch \
+ && cd /src \
+ && for p in patches/*.patch; do patch -p1 --forward --batch < "$p" || exit 1; done \
+ && rm -rf /src/terminal/data/experimental-speed-projection
 
 FROM python:3.12-slim
 
