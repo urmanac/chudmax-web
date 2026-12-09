@@ -43,6 +43,8 @@ env:
   STRATA_REPO: https://github.com/kingdonb/Strata
   STRATA_PIN: de34ebaa521d8f628b4bb1884e5c34101730299a # tag v0.2.21-mbp.rtx.1 (web-image/README.md)
   IMAGE: ghcr.io/urmanac/chudmax/web
+  VALIDATE_MANIFEST: web-ci:validate # the validate job's throwaway list (never pushed): version-independent, so a
+                                     # chart bump cannot desync the build step from the step that verifies it
 
 permissions:
   contents: read
@@ -90,12 +92,12 @@ jobs:
       - name: build the manifest list (amd64 + arm64, no push)
         run: >
           podman build --platform linux/amd64,linux/arm64
-          --manifest web-ci:0.1.1
+          --manifest "$VALIDATE_MANIFEST"
           -f web-image/Dockerfile "$RUNNER_TEMP/strata"
       - name: verify both architectures are in the list
         run: |
-          podman manifest inspect web-ci:0.1.0 | grep -c '"architecture": "arm64"'
-          podman manifest inspect web-ci:0.1.0 | grep -c '"architecture": "amd64"'
+          podman manifest inspect "$VALIDATE_MANIFEST" | grep -c '"architecture": "arm64"'
+          podman manifest inspect "$VALIDATE_MANIFEST" | grep -c '"architecture": "amd64"'
       - name: LAN-address hygiene (no RFC1918-shaped address in any public artifact)
         run: |
           ! grep -RInE '\b(10|172|192)\.[0-9]+\.[0-9]+\.[0-9]+\b' \
